@@ -1,0 +1,58 @@
+#!/bin/bash
+set -euxo pipefail
+
+dnf install -y nginx amazon-cloudwatch-agent
+
+TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+INSTANCE_ID=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
+AZ=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/placement/availability-zone)
+
+cat > /etc/app.env <<ENV
+DB_HOST=${db_host}
+DB_SECRET_ARN=${db_secret_arn}
+ENV
+chmod 640 /etc/app.env
+
+cat > /etc/nginx/nginx.conf <<CONF
+user nginx;
+worker_processes auto;
+error_log /var/log/nginx/error.log;
+pid /run/nginx.pid;
+events {
+    worker_connections 1024;
+}
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log /var/log/nginx/access.log;
+    server_tokens off;
+    server {
+        listen ${app_port} default_server;
+        root /usr/share/nginx/html;
+        location /health {
+            access_log off;
+            default_type text/plain;
+            return 200 "ok";
+        }
+    }
+}
+CONF
+
+cat > /usr/share/nginx/html/index.html <<HTML
+<!DOCTYPE html>
+<html>
+<head><title>${project}</title></head>
+<body>
+<h1>${project}</h1>
+<p>Served by instance $INSTANCE_ID in $AZ</p>
+</body>
+</html>
+HTML
+
+cat > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<'JSON'
+${cw_config}
+JSON
+
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+
+systemctl enable --now nginx
